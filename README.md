@@ -15,13 +15,13 @@ path.
 ### Windows (PowerShell)
 
 Download the prebuilt Windows x64 app from the
-[v0.1.7 release](https://github.com/Kappu12/nspire-pdf/releases/tag/v0.1.7).
+[Windows release](https://github.com/Kappu12/nspire-pdf/releases/tag/v0.1.7%2B629a2e0).
 The EXE includes Tectonic. On first use, Tectonic may download its TeX resources.
 
 To build from source with the MSVC Rust toolchain, install Visual Studio Build
 Tools with the Desktop development with C++ workload.
 
-    cargo install --locked --git https://github.com/Kappu12/nspire-pdf --tag v0.1.7 --features gui
+    cargo install --locked --git https://github.com/Kappu12/nspire-pdf --tag v0.1.8 --features gui
     nspire-pdf-gui.exe
 
 To build an EXE with Tectonic included, set NSPIRE_PDF_EMBED_TECTONIC to the
@@ -30,10 +30,16 @@ then run cargo build --locked --release --features gui.
 
 ### macOS
 
-Install the Xcode Command Line Tools if needed.
+Download the [Apple Silicon app](https://github.com/Kappu12/nspire-pdf/releases/download/v0.1.8/Nspire-PDF-macOS-Apple-Silicon.zip),
+extract the ZIP, and open Nspire PDF.app. The app includes Tectonic, which
+may download its TeX resources on the first export. The app is ad-hoc
+signed. If macOS blocks the first launch, use **Open Anyway** under
+**System Settings → Privacy & Security**.
+
+To build from source, install the Xcode Command Line Tools if needed.
 
     xcode-select --install
-    cargo install --locked --git https://github.com/Kappu12/nspire-pdf --tag v0.1.7 --features gui
+    cargo install --locked --git https://github.com/Kappu12/nspire-pdf --tag v0.1.8 --features gui
     nspire-pdf-gui
 
 ### Linux (Debian or Ubuntu)
@@ -41,7 +47,7 @@ Install the Xcode Command Line Tools if needed.
 Install the desktop build dependencies:
 
     sudo apt-get install build-essential pkg-config libgl1-mesa-dev libwayland-dev libxkbcommon-dev
-    cargo install --locked --git https://github.com/Kappu12/nspire-pdf --tag v0.1.7 --features gui
+    cargo install --locked --git https://github.com/Kappu12/nspire-pdf --tag v0.1.8 --features gui
     nspire-pdf-gui
 
 In the app, choose or drop one or more .tns files. Drag the rows or use the
