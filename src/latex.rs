@@ -2,14 +2,19 @@ use crate::archive::Archive;
 use crate::{ExportOptions, MathStyle, PdfIntro, lean, markdown};
 use anyhow::{Context, Result, bail, ensure};
 use roxmltree::{Document, Node};
-use std::{collections::BTreeMap, fmt::Write, io::Cursor, path::Path};
+use std::{borrow::Cow, collections::BTreeMap, fmt::Write, io::Cursor, path::Path};
 
 const PREAMBLE: &str = r"\documentclass[11pt,a4paper]{article}
 \usepackage[margin=23mm,top=24mm,bottom=24mm]{geometry}
 \usepackage{amsmath,unicode-math,graphicx,xcolor,needspace,fontawesome5}
+\usepackage[normalem]{ulem}
 \setmathfont{latinmodern-math.otf}
 \newfontface\nspiresymbolfont{DejaVuSans.ttf}
 \newcommand{\nspiresymbol}[1]{{\nspiresymbolfont #1}}
+\newcommand{\noteunderlineandstrike}{%
+  \bgroup\markoverwith{\hbox{%
+    \rlap{\raisebox{.5ex}{\rule{1pt}{.4pt}}}%
+    \raisebox{-.55ex}{\rule{1pt}{.4pt}}}}\ULon}
 \definecolor{accent}{HTML}{245166}
 \definecolor{rulecolor}{HTML}{BDC9CF}
 \setlength{\parindent}{0pt}
@@ -80,9 +85,16 @@ enum NoteColor {
 
 #[derive(Default)]
 struct NoteFormat {
-    flags: u8,
+    effects: u8,
     color: Option<NoteColor>,
 }
+
+const BOLD: u8 = 1;
+const ITALIC: u8 = 2;
+const SUPERSCRIPT: u8 = 4;
+const SUBSCRIPT: u8 = 8;
+const UNDERLINE: u8 = 16;
+const STRIKE: u8 = 32;
 
 type NoteFormats<'a> = BTreeMap<&'a str, NoteFormat>;
 
@@ -90,13 +102,25 @@ fn note_formats<'a>(root: Node<'a, '_>) -> NoteFormats<'a> {
     root.descendants()
         .filter(|node| node.has_tag_name("formatEntry"))
         .filter_map(|node| {
+            let mut effects = node
+                .attribute("fst")
+                .and_then(|s| s.parse::<u8>().ok())
+                .unwrap_or(0)
+                & (BOLD | ITALIC);
+            for (field, effect) in [
+                ("fesup", SUPERSCRIPT),
+                ("fesub", SUBSCRIPT),
+                ("feun", UNDERLINE),
+                ("fest", STRIKE),
+            ] {
+                if node.attribute(field) == Some("1") {
+                    effects |= effect;
+                }
+            }
             Some((
                 node.attribute("entryID")?,
                 NoteFormat {
-                    flags: node
-                        .attribute("fst")
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(0),
+                    effects,
                     color: node
                         .attribute("tc")
                         .and_then(|s| s.parse::<u32>().ok())
@@ -112,6 +136,12 @@ fn note_formats<'a>(root: Node<'a, '_>) -> NoteFormats<'a> {
             ))
         })
         .collect()
+}
+
+fn note_effects(node: Node<'_, '_>, formats: &NoteFormats<'_>) -> u8 {
+    node.ancestors()
+        .find_map(|node| formats.get(node.attribute("id0")?))
+        .map_or(0, |format| format.effects)
 }
 
 fn note_color(node: Node<'_, '_>, formats: &NoteFormats<'_>) -> NoteColor {
@@ -303,32 +333,28 @@ impl<'a> Renderer<'a> {
                 name(para)
             );
             let mut line = String::new();
+            let mut prose = String::new();
+            let mut prose_style = (0, NoteColor::Black);
             let mut has_words = false;
             let mut math_count = 0;
             // TI wraps long paragraphs into calculator-width rtlines. Reflow them for print.
             for node in children(para).flat_map(children) {
-                match name(node) {
-                    "1word" => {
-                        let word = leaf_text(node);
-                        let body = colored(
-                            escape_note_word(&word),
-                            note_color(node, &formats),
-                            NoteColor::Black,
-                            MathStyle::Latex,
-                        );
-                        let style = formats
-                            .get(node.attribute("id0").unwrap_or(""))
-                            .map(|format| format.flags)
-                            .unwrap_or(0);
-                        has_words |= !word.trim().is_empty();
-                        if !body.trim().is_empty() && style & 1 != 0 {
-                            write!(line, r"\textbf{{{body}}}")?;
-                        } else if !body.trim().is_empty() && style & 2 != 0 {
-                            write!(line, r"\textit{{{body}}}")?;
-                        } else {
-                            line.push_str(&body);
-                        }
+                if name(node) == "1word" {
+                    let word = leaf_text(node);
+                    if word.is_empty() {
+                        continue;
                     }
+                    let style = (note_effects(node, &formats), note_color(node, &formats));
+                    if style != prose_style {
+                        write_note_text(&mut line, &mut prose, prose_style);
+                        prose_style = style;
+                    }
+                    has_words |= !word.trim().is_empty();
+                    prose.push_str(&unescape_note_word(&word));
+                    continue;
+                }
+                write_note_text(&mut line, &mut prose, prose_style);
+                match name(node) {
                     "1vector" => {
                         let text = leaf_text(node);
                         let symbol = text.trim();
@@ -374,6 +400,7 @@ impl<'a> Renderer<'a> {
                     other => bail!("unsupported Notes element {other}"),
                 }
             }
+            write_note_text(&mut line, &mut prose, prose_style);
             flush_line(tex, &mut line, has_words, math_count)?;
         }
         Ok(())
@@ -820,16 +847,99 @@ fn math_slot(value: &str, style: MathStyle) -> &str {
     }
 }
 
-fn escape_note_word(word: &str) -> String {
+fn unescape_note_word(word: &str) -> Cow<'_, str> {
     // TI escapes literal backslashes in rich-text words before serializing them.
     if word.contains(r"\\") {
-        escape(&word.replace(r"\\", r"\"))
+        Cow::Owned(word.replace(r"\\", r"\"))
     } else {
-        escape(word)
+        Cow::Borrowed(word)
     }
 }
 
+fn write_note_text(line: &mut String, prose: &mut String, (effects, color): (u8, NoteColor)) {
+    let text = prose.trim_ascii_start();
+    line.push_str(&prose[..prose.len() - text.len()]);
+    let body = text.trim_ascii_end();
+    if !body.is_empty() {
+        let decoration = match effects & (UNDERLINE | STRIKE) {
+            UNDERLINE => Some(r"\uline{"),
+            STRIKE => Some(r"\sout{"),
+            0 => None,
+            _ => Some(r"\noteunderlineandstrike{"),
+        };
+        let script = if effects & SUPERSCRIPT != 0 {
+            Some(r"\textsuperscript{")
+        } else if effects & SUBSCRIPT != 0 {
+            Some(r"\textsubscript{")
+        } else {
+            None
+        };
+        let mut groups = 0;
+        for command in [
+            (color == NoteColor::White).then_some(r"{\color{white}"),
+            script,
+            (effects & BOLD != 0).then_some(r"\textbf{"),
+            (effects & ITALIC != 0).then_some(r"\textit{"),
+            decoration,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            line.push_str(command);
+            groups += 1;
+        }
+        line.push_str(&escape(body));
+        for _ in 0..groups {
+            line.push('}');
+        }
+        line.push_str(&text[body.len()..]);
+    }
+    prose.clear();
+}
+
+const COMBINING_OVERLINE: char = '\u{0305}';
+
+fn overline_parts(text: &str) -> Vec<(&str, bool)> {
+    let mut parts = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    let mut start = 0;
+    let mut overlined = false;
+    while let Some((index, ch)) = chars.next() {
+        let marked = !ch.is_whitespace()
+            && ch != COMBINING_OVERLINE
+            && chars
+                .next_if(|&(_, next)| next == COMBINING_OVERLINE)
+                .is_some();
+        if marked != overlined {
+            if start != index {
+                parts.push((&text[start..index], overlined));
+            }
+            start = index;
+            overlined = marked;
+        }
+    }
+    parts.push((&text[start..], overlined));
+    parts
+}
+
 pub(crate) fn escape(text: &str) -> String {
+    if !text.contains(COMBINING_OVERLINE) {
+        return escape_text(text);
+    }
+    let mut out = String::new();
+    for (part, overlined) in overline_parts(text) {
+        if overlined {
+            out.push_str(r"\ensuremath{\overline{\text{");
+            out.push_str(&escape_text(&part.replace(COMBINING_OVERLINE, "")));
+            out.push_str("}}}");
+        } else {
+            out.push_str(&escape_text(part));
+        }
+    }
+    out
+}
+
+fn escape_text(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -950,6 +1060,23 @@ fn is_math_symbol(ch: char) -> bool {
 }
 
 fn math_text(text: &str, inside_subscript: bool) -> Result<String> {
+    if !text.contains(COMBINING_OVERLINE) {
+        return math_text_unaccented(text, inside_subscript);
+    }
+    let mut out = String::new();
+    for (part, overlined) in overline_parts(text) {
+        if overlined {
+            let body =
+                math_text_unaccented(&part.replace(COMBINING_OVERLINE, ""), inside_subscript)?;
+            write!(out, r"\overline{{{body}}}")?;
+        } else {
+            out.push_str(&math_text_unaccented(part, inside_subscript)?);
+        }
+    }
+    Ok(out)
+}
+
+fn math_text_unaccented(text: &str, inside_subscript: bool) -> Result<String> {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -1246,8 +1373,8 @@ mod tests {
             renderer
                 .notes(&Archive(BTreeMap::new()), &source, &mut tex)
                 .unwrap();
-            assert!(tex.contains(r"\textbf{\begingroup\color{white}white \& \endgroup }"));
-            assert!(tex.contains(r"\textit{red }default "));
+            assert!(tex.contains(r"{\color{white}\textbf{white \&}} "));
+            assert!(tex.contains(r"\textit{red} default "));
             assert!(!tex.contains("16711680"));
             if style == MathStyle::Latex {
                 assert!(
@@ -1259,6 +1386,61 @@ mod tests {
                 assert!(renderer.expressions[0].starts_with(lean::WHITE));
             }
         }
+    }
+
+    #[test]
+    fn notes_preserve_toolbar_styles_and_combine_adjacent_runs() {
+        let source = r#"<r2dtotree><formatManager>
+            <formatEntry entryID="0" fst="0"/>
+            <formatEntry entryID="1" fst="1"/>
+            <formatEntry entryID="2" fst="2"/>
+            <formatEntry entryID="3" feun="1"/>
+            <formatEntry entryID="4" fesup="1"/>
+            <formatEntry entryID="5" fesub="1"/>
+            <formatEntry entryID="6" fest="1"/>
+            <formatEntry entryID="7" fst="3" feun="1" fest="1"/>
+            </formatManager>
+            <node name="1doc"><node name="1para"><node name="1rtline">
+                <leaf name="1word" id0="1">Bold </leaf>
+                <leaf name="1word" id0="2">Italic </leaf>
+                <leaf name="1word" id0="3">Underline </leaf>
+            </node><node name="1rtline">
+                <leaf name="1word" id0="3">continues </leaf>
+                <leaf name="1word" id0="0">x</leaf>
+                <leaf name="1word" id0="4">2</leaf>
+                <leaf name="1word" id0="0"> H</leaf>
+                <leaf name="1word" id0="5">2</leaf>
+                <leaf name="1word" id0="0">O </leaf>
+                <leaf name="1word" id0="6">Deleted </leaf>
+                <leaf name="1word" id0="7">Combined &amp; active</leaf>
+                <leaf name="1word"> plain</leaf>
+            </node></node></node></r2dtotree>"#;
+        let work = tempfile::tempdir().unwrap();
+        let mut renderer = Renderer::new(work.path(), ExportOptions::default());
+        let mut tex = String::new();
+        renderer
+            .notes(&Archive(BTreeMap::new()), source, &mut tex)
+            .unwrap();
+        assert_eq!(
+            tex.trim_end(),
+            concat!(
+                r"\textbf{Bold} \textit{Italic} \uline{Underline continues} ",
+                r"x\textsuperscript{2} H\textsubscript{2}O \sout{Deleted} ",
+                r"\textbf{\textit{\noteunderlineandstrike{Combined \& active}}} plain\par"
+            )
+        );
+    }
+
+    #[test]
+    fn combining_overlines_span_text_and_math_symbols() {
+        assert_eq!(
+            escape("Start A\u{0305}B\u{0305} & x\u{0305}."),
+            r"Start \ensuremath{\overline{\text{AB}}} \& \ensuremath{\overline{\text{x}}}."
+        );
+        assert_eq!(
+            math_text("2+α\u{0305}β\u{0305}₀=0", false).unwrap(),
+            r"2+\overline{αβ}_{0}=0"
+        );
     }
 
     #[test]
@@ -1393,10 +1575,7 @@ mod tests {
 
     #[test]
     fn unescapes_backslashes_in_ti_notes_words() {
-        assert_eq!(
-            escape_note_word(r"\\ \\\\"),
-            r"\textbackslash{} \textbackslash{}\textbackslash{}"
-        );
+        assert_eq!(unescape_note_word(r"\\ \\\\"), r"\ \\");
     }
 
     #[test]

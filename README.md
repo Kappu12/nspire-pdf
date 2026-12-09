@@ -75,6 +75,9 @@ Install Lean 4 on PATH or set LEAN to the absolute path of the Lean executable.
 - Notes prose and math, including fractions, roots, powers, subscripts,
   vectors, matrices, equation systems, piecewise expressions, calculus
   templates, units, conversion operators, and saved calculator results.
+- Notes text styles including bold, italic, underline, superscript, subscript,
+  and strikethrough, including combinations. Pasted combining overlines are
+  rendered in prose and math.
 - White and black font colors, including separately colored equation parts.
   Other font colors are converted to black for print.
 - Embedded BMP, PNG, and JPEG images. The converter reflows Notes for print
