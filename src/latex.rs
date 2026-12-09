@@ -9,6 +9,7 @@ const PREAMBLE: &str = r"\documentclass[11pt,a4paper]{article}
 \usepackage{amsmath,unicode-math,graphicx,xcolor,needspace,fontawesome5}
 \usepackage[normalem]{ulem}
 \setmathfont{latinmodern-math.otf}
+\setmathfont{latinmodern-math.otf}[version=bold,FakeBold=2]
 \newfontface\nspiresymbolfont{DejaVuSans.ttf}
 \newcommand{\nspiresymbol}[1]{{\nspiresymbolfont #1}}
 \newcommand{\noteunderlineandstrike}{%
@@ -373,6 +374,7 @@ impl<'a> Renderer<'a> {
                                     NoteColor::Black,
                                     self.options.style,
                                 ),
+                                note_effects(node, &formats) & BOLD != 0,
                             )?;
                             line.push_str(&escape(&text[text.trim_end().len()..]));
                             math_count += 1;
@@ -392,7 +394,7 @@ impl<'a> Renderer<'a> {
                             } else if !line.is_empty() && !line.ends_with(char::is_whitespace) {
                                 line.push_str(r"\allowbreak\ ");
                             }
-                            self.write_math(&mut line, part)?;
+                            self.write_math(&mut line, part.expression, part.bold)?;
                         }
                         math_count += 1;
                         self.stats.math += 1;
@@ -406,13 +408,20 @@ impl<'a> Renderer<'a> {
         Ok(())
     }
 
-    fn write_math(&mut self, line: &mut String, expression: String) -> Result<()> {
+    fn write_math(&mut self, line: &mut String, expression: String, bold: bool) -> Result<()> {
+        let (prefix, suffix) = match (self.options.style, bold) {
+            (MathStyle::Latex, true) => (r"{\boldmath ", "}"),
+            (MathStyle::Lean, true) => (r"\textbf{", "}"),
+            (_, false) => ("", ""),
+        };
+        line.push_str(prefix);
         if self.options.style == MathStyle::Lean {
             self.expressions.push(expression.trim().to_owned());
             line.push(lean::SLOT);
         } else {
             write!(line, r"\notemath{{{expression}}}")?;
         }
+        line.push_str(suffix);
         Ok(())
     }
 
@@ -570,24 +579,38 @@ fn flush_line(
     Ok(())
 }
 
+struct MathPart {
+    expression: String,
+    bold: bool,
+}
+
 fn math_box(
     node: Node<'_, '_>,
     style: MathStyle,
     formats: &NoteFormats<'_>,
-) -> Result<Vec<String>> {
+) -> Result<Vec<MathPart>> {
     let color = note_color(node, formats);
-    let parts: Vec<_> = children(node)
+    let bold = note_effects(node, formats) & BOLD != 0;
+    let parts = children(node)
         .filter(|n| !n.has_tag_name("mbox"))
         .map(|node| {
-            Ok(colored(
+            let expression = colored(
                 math_element_formatted(node, false, style, formats, color)?,
                 color,
                 NoteColor::Black,
                 style,
-            ))
+            );
+            Ok(MathPart {
+                expression,
+                // TI can record selection formatting on the box and its expression.
+                bold: bold || note_effects(node, formats) & BOLD != 0,
+            })
         })
-        .collect::<Result<_>>()?;
-    Ok(parts.into_iter().filter(|s| !s.trim().is_empty()).collect())
+        .collect::<Result<Vec<_>>>()?;
+    Ok(parts
+        .into_iter()
+        .filter(|part| !part.expression.trim().is_empty())
+        .collect())
 }
 
 fn math_element(node: Node<'_, '_>, inside_subscript: bool, style: MathStyle) -> Result<String> {
@@ -1305,6 +1328,48 @@ mod tests {
         assert!(tex.contains(r"Result: \notemath{2.5\cdot 10^{6}\mathrm{eV}}"));
     }
 
+    #[test]
+    fn saved_equation_bold_applies_to_the_box_without_leaking() {
+        let source = r#"<r2dtotree><formatManager>
+            <formatEntry entryID="0" fst="0"/>
+            <formatEntry entryID="1" fst="1"/>
+            <formatEntry entryID="3" fst="3"/>
+            </formatManager>
+            <node name="1doc"><node name="1para"><node name="1rtline">
+                <node name="0el" id0="1"><mbox/><node name="0el" id0="1">
+                    <leaf name="0text" id0="0">M</leaf>
+                    <node name="0mathSubscript" id0="3"><node name="0el" id0="3">
+                        <leaf name="0text" id0="0">G₁</leaf>
+                    </node></node>
+                    <leaf name="0text" id0="3">=0</leaf>
+                </node></node>
+                <leaf name="1word"> then </leaf>
+                <node name="0el" id0="0"><node name="0el" id0="0">
+                    <leaf name="0text" id0="0">x=1</leaf>
+                </node></node>
+            </node></node></node></r2dtotree>"#;
+        let work = tempfile::tempdir().unwrap();
+        for style in [MathStyle::Latex, MathStyle::Lean] {
+            let mut renderer = Renderer::new(
+                work.path(),
+                ExportOptions {
+                    style,
+                    ..ExportOptions::default()
+                },
+            );
+            let mut tex = String::new();
+            renderer
+                .notes(&Archive(BTreeMap::new()), source, &mut tex)
+                .unwrap();
+            if style == MathStyle::Latex {
+                assert!(tex.contains(r"{\boldmath \notemath{M_{G1}=0}} then \notemath{x=1}"));
+            } else {
+                assert!(tex.contains(&format!("\\textbf{{{}}} then {}", lean::SLOT, lean::SLOT)));
+                assert_eq!(renderer.expressions, ["M_G1 = 0", "x = 1"]);
+            }
+        }
+    }
+
     const COLOR_FORMATS: &str = r#"<formatManager>
         <formatEntry entryID="black" tc="1" fst="0"/>
         <formatEntry entryID="white" tc="16777214" fst="1"/>
@@ -1330,13 +1395,13 @@ mod tests {
         let parts = math_box(equation, MathStyle::Latex, &formats).unwrap();
         assert_eq!(parts.len(), 1);
         assert_eq!(
-            parts[0],
+            parts[0].expression,
             r"\begingroup\color{white}\frac{\begingroup\color{black}1\endgroup }{\begingroup\color{black}2\endgroup }\endgroup "
         );
 
         let lean = math_box(equation, MathStyle::Lean, &formats).unwrap();
         assert_eq!(
-            lean[0],
+            lean[0].expression,
             format!(
                 "{}({}1{} / {}2{}){}",
                 lean::WHITE,
