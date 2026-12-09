@@ -9,7 +9,7 @@ const PREAMBLE: &str = r"\documentclass[11pt,a4paper]{article}
 \usepackage{amsmath,unicode-math,graphicx,xcolor,needspace,fontawesome5}
 \usepackage[normalem]{ulem}
 \setmathfont{latinmodern-math.otf}
-\setmathfont{latinmodern-math.otf}[version=bold,FakeBold=2]
+\setmathfont{latinmodern-math.otf}[version=bold,FakeBold=4]
 \newfontface\nspiresymbolfont{DejaVuSans.ttf}
 \newcommand{\nspiresymbol}[1]{{\nspiresymbolfont #1}}
 \newcommand{\noteunderlineandstrike}{%
